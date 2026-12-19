@@ -150,7 +150,7 @@ static void titled_box(WINDOW *w, const char *title) {
 
 // ---------------------------------------------------------------- console panel
 static void draw_console(void) {
-    titled_box(w_con, "Guest console (your keyboard goes here)");
+    titled_box(w_con, "Guest console");
     int ih = getmaxy(w_con) - 2, iw = getmaxx(w_con) - 2;
 
     struct row { const char *p; int n; int cursor; } rows[64];
@@ -372,14 +372,14 @@ static void draw(void) {
     erase();
     attron(A_REVERSE);
     mvhline(0, 0, ' ', COLS);
-    mvprintw(0, 1, "minivm - KVM virtual machine monitor | guest: %s | disk: %s",
+    mvprintw(0, 1, "KVM virtual machine monitor | guest: %s | disk: %s",
              cfg.guest_name ? cfg.guest_name : "?", cfg.disk_name ? cfg.disk_name : "none");
     mvhline(LINES - 1, 0, ' ', COLS);
     pthread_mutex_lock(&note_mu);
     int note_live = now_ns() < note_until;
     if (waiting_key) mvprintw(LINES - 1, 1, "%s", banner);
     else if (note_live) mvprintw(LINES - 1, 1, "* %s", note);
-    else mvprintw(LINES - 1, 1, "Ctrl-] quit | F2 snapshot | keys go to the guest | try: help, memwalk 2000, snapshot");
+    else mvprintw(LINES - 1, 1, "Ctrl-] quit | F2 snapshot");
     pthread_mutex_unlock(&note_mu);
     attroff(A_REVERSE);
     wnoutrefresh(stdscr);

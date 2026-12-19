@@ -219,7 +219,6 @@ guest/      the program that runs inside the VM
   shell.c     the mini shell
 scripts/    setup.sh  build.sh  run.sh  mkdisk.sh  reset.sh  test.sh
             snapshot.sh  restore.sh
-docs/       DEMO.md (demo script)   VIVA.md (questions and answers)
 run.sh      one-command launcher
 ```
 
