@@ -294,3 +294,139 @@ out:
     if (info) info->ms = ms_now() - t0;
     return rc;
 }
+
+// ---------------------------------------------------------------- inspect
+// Human-readable report of a snapshot file (needs no /dev/kvm).
+#define INSPECT_MAX_STRINGS 8
+#define INSPECT_MIN_LEN     12
+
+static void inspect_scan(const uint8_t *p, size_t n, char found[][72], int *nfound, char *cur, size_t *curlen) {
+    for (size_t i = 0; i < n; i++) {
+        uint8_t c = p[i];
+        if (c >= 32 && c < 127) {
+            if (*curlen < 70) cur[(*curlen)++] = (char)c;
+            else (*curlen)++;                     // keep counting, text is cut at 70
+        } else {
+            if (*curlen >= INSPECT_MIN_LEN && *nfound < INSPECT_MAX_STRINGS) {
+                size_t k = *curlen < 70 ? *curlen : 70;
+                int dup = 0;
+                for (int j = 0; j < *nfound; j++)
+                    if (strlen(found[j]) == k && !memcmp(found[j], cur, k)) dup = 1;
+                if (!dup) {
+                    memcpy(found[*nfound], cur, k);
+                    found[*nfound][k] = 0;
+                    (*nfound)++;
+                }
+            }
+            *curlen = 0;
+        }
+    }
+}
+
+int snapshot_inspect(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { fprintf(stderr, "error: cannot open snapshot '%s': %s\n", path, strerror(errno)); return 1; }
+    fseek(f, 0, SEEK_END);
+    long fsize = ftell(f);
+    fseek(f, 0, SEEK_SET);
+
+    struct header h;
+    if (read_header(f, &h, path)) { fclose(f); return 1; }
+
+    struct kvm_regs regs;  struct kvm_sregs sregs;
+    uint32_t disk[4] = {0};
+    int have_regs = 0, have_sregs = 0, have_disk = 0, have_end = 0, ok = 0;
+    uint64_t nz = 0, runs = 0, npages = h.mem_size / PAGE;
+    uint64_t first_run[6], run_len[6];
+    char found[INSPECT_MAX_STRINGS][72];
+    int nfound = 0;
+    char cur[80];
+    size_t curlen = 0;
+    const char *why = "truncated or corrupt snapshot file";
+    fnv_reset();
+
+    struct chunk_hdr ch;
+    while (!have_end && fread(&ch, sizeof ch, 1, f) == 1) {
+        if (!memcmp(ch.tag, "RAM_", 4)) {
+            uint64_t consumed = 0;
+            static uint8_t page[PAGE];
+            for (;;) {
+                struct run_hdr r;
+                if (fread(&r, sizeof r, 1, f) != 1) goto done;
+                fnv_update(&r, sizeof r);
+                consumed += sizeof r;
+                if (r.first == RUN_END && r.count == 0) break;
+                if (r.count == 0 || r.first >= npages || r.count > npages - r.first) { why = "bad RAM run"; goto done; }
+                if (runs < 6) { first_run[runs] = r.first; run_len[runs] = r.count; }
+                runs++;
+                for (uint64_t i = 0; i < r.count; i++) {
+                    if (fread(page, PAGE, 1, f) != 1) goto done;
+                    fnv_update(page, PAGE);
+                    inspect_scan(page, PAGE, found, &nfound, cur, &curlen);
+                }
+                consumed += r.count * PAGE;
+                nz += r.count;
+            }
+            if (consumed != ch.len) { why = "RAM chunk length mismatch"; goto done; }
+            continue;
+        }
+        if (ch.len > MAX_CHUNK) { why = "oversized chunk"; goto done; }
+        uint8_t buf[MAX_CHUNK];
+        if (ch.len && fread(buf, 1, ch.len, f) != ch.len) goto done;
+        if (!memcmp(ch.tag, "END_", 4)) {
+            uint64_t want;
+            if (ch.len != 8) goto done;
+            memcpy(&want, buf, 8);
+            ok = (want == fnv);
+            have_end = 1;
+            continue;
+        }
+        fnv_update(buf, ch.len);
+        if (!memcmp(ch.tag, "REGS", 4) && ch.len == sizeof regs)   { memcpy(&regs, buf, sizeof regs);   have_regs = 1; }
+        if (!memcmp(ch.tag, "SREG", 4) && ch.len == sizeof sregs)  { memcpy(&sregs, buf, sizeof sregs); have_sregs = 1; }
+        if (!memcmp(ch.tag, "DISK", 4) && ch.len == sizeof disk)   { memcpy(disk, buf, sizeof disk);    have_disk = 1; }
+    }
+done:
+    fclose(f);
+    if (!have_end) { fprintf(stderr, "error: '%s': %s\n", path, why); return 1; }
+
+    printf("Snapshot: %s\n", path);
+    printf("-------------------------------------------------------------\n");
+    printf("  Format        MVMSNAP1 version %u\n", h.version);
+    printf("  File size     %.1f KiB\n", fsize / 1024.0);
+    printf("  Checksum      %s\n", ok ? "OK (file is intact)" : "BAD (file is corrupted)");
+    printf("  Taken by      %s\n", h.trigger == 1 ? "the guest ('snapshot' command)"
+                                 : h.trigger == 2 ? "the user (F2 or kill -USR2)" : "unknown");
+    printf("\nMemory\n");
+    printf("  Guest RAM     %llu MiB (%llu pages)\n", (unsigned long long)(h.mem_size >> 20), (unsigned long long)npages);
+    printf("  Saved pages   %llu non-zero (%.1f KiB) in %llu runs; all-zero pages are skipped\n",
+           (unsigned long long)nz, nz * 4.0, (unsigned long long)runs);
+    printf("  Space saved   file is %.1f%% of the RAM size\n", 100.0 * fsize / (double)h.mem_size);
+    for (uint64_t i = 0; i < runs && i < 6; i++)
+        printf("    run %llu: 0x%08llx .. 0x%08llx  (%llu pages)\n", (unsigned long long)i,
+               (unsigned long long)(first_run[i] * PAGE),
+               (unsigned long long)((first_run[i] + run_len[i]) * PAGE - 1), (unsigned long long)run_len[i]);
+    if (runs > 6) printf("    ... %llu more runs\n", (unsigned long long)(runs - 6));
+
+    if (have_regs && have_sregs) {
+        int lm = (sregs.efer & 0x400) != 0, pg = (sregs.cr0 & 0x80000000u) != 0;
+        printf("\nCPU (single vCPU)\n");
+        printf("  Mode          %s, paging %s\n", lm ? "64-bit long mode" : "not long mode", pg ? "on" : "off");
+        printf("  RIP           0x%016llx   (next instruction)\n", (unsigned long long)regs.rip);
+        printf("  RSP           0x%016llx   (stack)\n", (unsigned long long)regs.rsp);
+        printf("  RFLAGS        0x%016llx\n", (unsigned long long)regs.rflags);
+        printf("  RAX 0x%016llx  RBX 0x%016llx\n", (unsigned long long)regs.rax, (unsigned long long)regs.rbx);
+        printf("  RCX 0x%016llx  RDX 0x%016llx\n", (unsigned long long)regs.rcx, (unsigned long long)regs.rdx);
+        printf("  CR0 0x%llx  CR3 0x%llx (page tables)  CR4 0x%llx  EFER 0x%llx\n",
+               (unsigned long long)sregs.cr0, (unsigned long long)sregs.cr3,
+               (unsigned long long)sregs.cr4, (unsigned long long)sregs.efer);
+    }
+    if (have_disk)
+        printf("\nDisk device\n  sector register %u, buffer address 0x%x, status %u, capacity %u sectors\n",
+               disk[0], disk[1], disk[2], disk[3]);
+
+    printf("\nText found in guest memory\n");
+    if (!nfound) printf("  (none)\n");
+    for (int i = 0; i < nfound; i++) printf("  \"%s\"\n", found[i]);
+    return ok ? 0 : 1;
+}

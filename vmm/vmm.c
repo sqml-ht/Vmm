@@ -208,6 +208,7 @@ static void usage(FILE *o, const char *prog) {
         "  -m, --mem MiB          guest RAM size, %d..%d (default %d)\n"
         "  -s, --snapshot FILE    where snapshots are saved (default %s)\n"
         "  -r, --restore FILE     resume a VM from a snapshot (guest binary not needed)\n"
+        "  -i, --inspect FILE     print a readable report of a snapshot file and exit\n"
         "      --dashboard        live ncurses dashboard: console, stats, memory heatmap\n"
         "      --no-stats         do not print the statistics report on exit\n"
         "      --stats-json FILE  also write the statistics as JSON\n"
@@ -220,7 +221,7 @@ static void usage(FILE *o, const char *prog) {
 
 int main(int argc, char **argv) {
     const char *disk_path = NULL, *guest_path = NULL, *json_path = NULL;
-    const char *snapshot_path = DEFAULT_SNAPSHOT, *restore_path = NULL;
+    const char *snapshot_path = DEFAULT_SNAPSHOT, *restore_path = NULL, *inspect_path = NULL;
     int mem_given = 0;
     unsigned long mem_mib = DEFAULT_MEM_MIB;
     int print_stats = 1, dashboard = 0;
@@ -230,14 +231,16 @@ int main(int argc, char **argv) {
         {"mem", required_argument, 0, 'm'},   {"dashboard", no_argument, 0, 'D'},
         {"no-stats", no_argument, 0, 'q'},    {"stats-json", required_argument, 0, 'j'},
         {"snapshot", required_argument, 0, 's'}, {"restore", required_argument, 0, 'r'},
+        {"inspect", required_argument, 0, 'i'},
         {"help", no_argument, 0, 'h'},        {0, 0, 0, 0},
     };
     int c;
-    while ((c = getopt_long(argc, argv, "g:d:m:s:r:h", opts, NULL)) != -1) {
+    while ((c = getopt_long(argc, argv, "g:d:m:s:r:i:h", opts, NULL)) != -1) {
         switch (c) {
         case 'g': guest_path = optarg; break;
         case 's': snapshot_path = optarg; break;
         case 'r': restore_path = optarg; break;
+        case 'i': inspect_path = optarg; break;
         case 'd': disk_path = optarg; break;
         case 'm': {
             char *end;
@@ -258,6 +261,7 @@ int main(int argc, char **argv) {
         default:  usage(stderr, argv[0]); return 2;
         }
     }
+    if (inspect_path) return snapshot_inspect(inspect_path);
     if (!guest_path && optind < argc) guest_path = argv[optind];
     if (!guest_path && !restore_path) {
         fprintf(stderr, "error: no guest binary given\n\n");

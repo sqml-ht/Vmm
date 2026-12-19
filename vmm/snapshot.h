@@ -31,4 +31,7 @@ int snapshot_peek(const char *path, uint64_t *mem_size);
 int snapshot_restore(const char *path, int vcpu_fd, uint8_t *mem, uint64_t mem_size,
                      struct snap_info *info);
 
+// Prints a readable report of a snapshot file (no KVM needed). Returns 0 if valid.
+int snapshot_inspect(const char *path);
+
 #endif

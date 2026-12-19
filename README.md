@@ -90,6 +90,7 @@ Heatmap colours: **red** = written within the last ~0.25 s, **yellow** < 1 s,
 # Ctrl-] to kill the VM
 ./scripts/restore.sh --dashboard # resumes exactly where the guest stopped
 ./scripts/snapshot.sh            # from another terminal: ask a running VMM to snapshot
+./scripts/snapinfo.sh            # readable report of a snapshot file (CPU, memory, checksum)
 ```
 
 A snapshot stores the vCPU state, the non-zero pages of guest RAM, the disk
@@ -218,7 +219,7 @@ guest/      the program that runs inside the VM
   lib.c       serial I/O, printf, line editor, string helpers
   shell.c     the mini shell
 scripts/    setup.sh  build.sh  run.sh  mkdisk.sh  reset.sh  test.sh
-            snapshot.sh  restore.sh
+            snapshot.sh  restore.sh  snapinfo.sh
 run.sh      one-command launcher
 ```
 
