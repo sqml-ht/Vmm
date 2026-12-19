@@ -47,11 +47,20 @@ void print(const char *fmt, ...) {
     va_end(ap);
 }
 
-// Reads one line with echo and backspace. Returns -1 on Ctrl-D at an empty line.
-int readline(char *buf, int max) {
+// Prints the prompt, then reads one line with echo and backspace.
+// Ctrl-L redraws the prompt and the text typed so far (used after a snapshot restore).
+// Returns -1 on Ctrl-D at an empty line.
+int readline(const char *prompt, char *buf, int max) {
     int len = 0;
+    puts_serial(prompt);
     for (;;) {
         int c = getc_serial();
+        if (c == 12) {
+            putc_serial('\n');
+            puts_serial(prompt);
+            for (int i = 0; i < len; i++) putc_serial(buf[i]);
+            continue;
+        }
         if (c == '\r' || c == '\n') { putc_serial('\n'); buf[len] = 0; return len; }
         if (c == 4) { if (len == 0) return -1; continue; }
         if (c == 3) { puts_serial("^C\n"); buf[0] = 0; return 0; }

@@ -22,6 +22,7 @@ int  dashboard_start(const struct dash_config *cfg);  // 0 = ok
 void dashboard_stop(void);                            // idempotent; restores the terminal
 int  dashboard_active(void);
 void dashboard_console_putc(uint8_t c);               // guest serial output -> console panel
+void dashboard_notify(const char *msg);               // one-line message in the footer (6 s)
 void dashboard_wait_for_key(const char *msg);         // show a banner, block until a key
 
 #endif

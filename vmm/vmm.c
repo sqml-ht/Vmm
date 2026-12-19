@@ -1,8 +1,10 @@
-// KVM VMM, Day 5: live dashboard with memory heatmap (dirty page tracking).
+// KVM VMM, Day 6: snapshot and restore (plus dashboard, stats, disk, serial).
 #include <errno.h>
 #include <fcntl.h>
 #include <getopt.h>
 #include <linux/kvm.h>
+#include <signal.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +14,7 @@
 #include <unistd.h>
 
 #include "dashboard.h"
+#include "snapshot.h"
 #include "stats.h"
 #include "vmm.h"
 
@@ -25,6 +28,8 @@
 // ---- platform info ports (read-only, for the guest) ---------------------
 #define PLAT_MEM_MIB 0x620       // guest RAM size in MiB
 #define PLAT_EXITS   0x624       // number of VM exits so far (low 32 bits)
+#define PLAT_SNAP_CTRL   0x630   // write 1: "please take a snapshot now"
+#define PLAT_SNAP_STATUS 0x634   // read: 1 = saved, 2 = just restored, 3 = failed
 
 // ---- x86 control register / MSR bits ----------------------------------
 #define CR0_PE (1u << 0)   // protected mode enable
@@ -42,6 +47,8 @@
 #define PTE_P  (1ull << 0)
 #define PTE_RW (1ull << 1)
 #define PTE_PS (1ull << 7) // 2 MiB page (in a PD entry)
+
+#define DEFAULT_SNAPSHOT "snapshot.vmsnap"
 
 static void die(const char *msg) { dashboard_stop(); perror(msg); exit(1); }
 
@@ -103,13 +110,52 @@ static void setup_long_mode(int vcpu, uint8_t *mem, uint64_t mem_size) {
     if (ioctl(vcpu, KVM_SET_REGS, &regs) < 0) die("KVM_SET_REGS");
 }
 
-// A tiny read-only "platform" device so the guest can learn about its machine.
+// A tiny "platform" device so the guest can learn about its machine and ask for a snapshot.
 static int platform_pio(uint16_t port, int is_write, uint32_t *val) {
-    if (port != PLAT_MEM_MIB && port != PLAT_EXITS) return 0;
-    if (!is_write)
-        *val = port == PLAT_MEM_MIB ? (uint32_t)g_stats.mem_mib
-                                    : (uint32_t)STAT_GET(exits_total);
-    return 1;
+    switch (port) {
+    case PLAT_MEM_MIB:    if (!is_write) *val = (uint32_t)g_stats.mem_mib; return 1;
+    case PLAT_EXITS:      if (!is_write) *val = (uint32_t)STAT_GET(exits_total); return 1;
+    case PLAT_SNAP_CTRL:
+        if (is_write && *val == 1 && !g_snapshot_requested) g_snapshot_requested = 1;
+        return 1;
+    case PLAT_SNAP_STATUS: if (!is_write) *val = g_snapshot_status; return 1;
+    }
+    return 0;
+}
+
+// A one-line message for the user: footer in the dashboard, stderr otherwise.
+static void vmm_note(const char *fmt, ...) {
+    char msg[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    if (dashboard_active()) dashboard_notify(msg);
+    else fprintf(stderr, "[vmm] %s\n", msg);
+}
+
+static void on_sigusr2(int sig) {                 // `kill -USR2 <pid>` = take a snapshot
+    (void)sig;
+    if (!g_snapshot_requested) g_snapshot_requested = 2;
+}
+
+static void take_snapshot(int vcpu, struct kvm_run *run, uint8_t *mem, uint64_t mem_size,
+                          const char *path, uint32_t trigger) {
+    struct snap_info si;
+    // Finish any half-done port I/O first, so the saved CPU state is consistent.
+    if (snapshot_quiesce(vcpu, run) != 0) {
+        g_snapshot_status = 3;
+        vmm_note("snapshot failed: could not pause the vCPU");
+        return;
+    }
+    if (snapshot_save(path, vcpu, mem, mem_size, trigger, &si) == 0) {
+        g_snapshot_status = 1;
+        vmm_note("Snapshot saved: %s (%.0f KiB, %llu non-zero pages, %.1f ms)", path,
+                 (double)si.file_bytes / 1024.0, (unsigned long long)si.nonzero_pages, si.ms);
+    } else {
+        g_snapshot_status = 3;
+        vmm_note("Snapshot FAILED (could not write %s)", path);
+    }
 }
 
 // Dispatch one port-I/O exit to the device models.
@@ -160,17 +206,22 @@ static void usage(FILE *o, const char *prog) {
         "  -g, --guest FILE       guest binary to run (or give it as the last argument)\n"
         "  -d, --disk FILE        disk image for the virtual disk (see scripts/mkdisk.sh)\n"
         "  -m, --mem MiB          guest RAM size, %d..%d (default %d)\n"
+        "  -s, --snapshot FILE    where snapshots are saved (default %s)\n"
+        "  -r, --restore FILE     resume a VM from a snapshot (guest binary not needed)\n"
         "      --dashboard        live ncurses dashboard: console, stats, memory heatmap\n"
         "      --no-stats         do not print the statistics report on exit\n"
         "      --stats-json FILE  also write the statistics as JSON\n"
         "  -h, --help             show this help\n"
         "\n"
-        "Press Ctrl-] to quit the VM from the keyboard.\n",
-        prog, MIN_MEM_MIB, MAX_MEM_MIB, DEFAULT_MEM_MIB);
+        "Snapshots: type 'snapshot' in the guest shell, press F2 in the dashboard, or run\n"
+        "           kill -USR2 <vmm pid>. Press Ctrl-] to quit the VM from the keyboard.\n",
+        prog, MIN_MEM_MIB, MAX_MEM_MIB, DEFAULT_MEM_MIB, DEFAULT_SNAPSHOT);
 }
 
 int main(int argc, char **argv) {
     const char *disk_path = NULL, *guest_path = NULL, *json_path = NULL;
+    const char *snapshot_path = DEFAULT_SNAPSHOT, *restore_path = NULL;
+    int mem_given = 0;
     unsigned long mem_mib = DEFAULT_MEM_MIB;
     int print_stats = 1, dashboard = 0;
 
@@ -178,12 +229,15 @@ int main(int argc, char **argv) {
         {"guest", required_argument, 0, 'g'}, {"disk", required_argument, 0, 'd'},
         {"mem", required_argument, 0, 'm'},   {"dashboard", no_argument, 0, 'D'},
         {"no-stats", no_argument, 0, 'q'},    {"stats-json", required_argument, 0, 'j'},
+        {"snapshot", required_argument, 0, 's'}, {"restore", required_argument, 0, 'r'},
         {"help", no_argument, 0, 'h'},        {0, 0, 0, 0},
     };
     int c;
-    while ((c = getopt_long(argc, argv, "g:d:m:h", opts, NULL)) != -1) {
+    while ((c = getopt_long(argc, argv, "g:d:m:s:r:h", opts, NULL)) != -1) {
         switch (c) {
         case 'g': guest_path = optarg; break;
+        case 's': snapshot_path = optarg; break;
+        case 'r': restore_path = optarg; break;
         case 'd': disk_path = optarg; break;
         case 'm': {
             char *end;
@@ -194,6 +248,7 @@ int main(int argc, char **argv) {
                         MIN_MEM_MIB, MAX_MEM_MIB);
                 return 2;
             }
+            mem_given = 1;
             break;
         }
         case 'D': dashboard = 1; break;
@@ -204,12 +259,12 @@ int main(int argc, char **argv) {
         }
     }
     if (!guest_path && optind < argc) guest_path = argv[optind];
-    if (!guest_path) {
+    if (!guest_path && !restore_path) {
         fprintf(stderr, "error: no guest binary given\n\n");
         usage(stderr, argv[0]);
         return 2;
     }
-    if (access(guest_path, R_OK) != 0) {
+    if (!restore_path && access(guest_path, R_OK) != 0) {
         fprintf(stderr, "error: cannot read guest '%s': %s\n", guest_path, strerror(errno));
         return 1;
     }
@@ -222,6 +277,16 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    if (restore_path) {                    // the snapshot decides how much RAM we need
+        uint64_t snap_size;
+        if (snapshot_peek(restore_path, &snap_size) != 0) return 1;
+        if (mem_given && (uint64_t)mem_mib << 20 != snap_size) {
+            fprintf(stderr, "error: --mem %lu conflicts with the snapshot, which needs %llu MiB\n",
+                    mem_mib, (unsigned long long)(snap_size >> 20));
+            return 2;
+        }
+        mem_mib = (unsigned long)(snap_size >> 20);
+    }
     uint64_t mem_size = (uint64_t)mem_mib << 20;
 
     // ---- KVM setup ----
@@ -243,11 +308,13 @@ int main(int argc, char **argv) {
     };
     if (ioctl(vm, KVM_SET_USER_MEMORY_REGION, &region) < 0) die("KVM_SET_USER_MEMORY_REGION");
 
-    FILE *f = fopen(guest_path, "rb");
-    if (!f) die("open guest binary");
-    size_t n = fread(mem + GUEST_LOAD, 1, mem_size - GUEST_LOAD, f);
-    fclose(f);
-    if (n == 0) { fprintf(stderr, "error: guest binary is empty\n"); return 1; }
+    if (!restore_path) {
+        FILE *f = fopen(guest_path, "rb");
+        if (!f) die("open guest binary");
+        size_t n = fread(mem + GUEST_LOAD, 1, mem_size - GUEST_LOAD, f);
+        fclose(f);
+        if (n == 0) { fprintf(stderr, "error: guest binary is empty\n"); return 1; }
+    }
 
     int vcpu = ioctl(vm, KVM_CREATE_VCPU, 0);
     if (vcpu < 0) die("KVM_CREATE_VCPU");
@@ -261,18 +328,42 @@ int main(int argc, char **argv) {
     atexit(stats_report);
     if (dashboard) serial_enable_dashboard(); else serial_init();
     setup_cpuid(kvm, vcpu);
-    setup_long_mode(vcpu, mem, mem_size);
+    struct snap_info restored;
+    memset(&restored, 0, sizeof restored);
+    if (restore_path) {
+        if (snapshot_restore(restore_path, vcpu, mem, mem_size, &restored) != 0) return 1;
+        g_snapshot_status = 2;               // the guest will see "restored" when it resumes
+    } else {
+        setup_long_mode(vcpu, mem, mem_size);
+    }
+
+    struct sigaction sa;                     // kill -USR2 <pid>  ->  snapshot
+    memset(&sa, 0, sizeof sa);
+    sigemptyset(&sa.sa_mask);
+    sa.sa_handler = on_sigusr2;              // no SA_RESTART: KVM_RUN returns EINTR
+    sigaction(SIGUSR2, &sa, NULL);
 
     // ---- the run loop ----
     stats_start(mem_mib);
     if (dashboard) {
         struct dash_config dc = {
             .mem_size = mem_size, .get_dirty = get_dirty_log, .ctx = (void *)(intptr_t)vm,
-            .guest_name = guest_path, .disk_name = disk_path,
+            .guest_name = guest_path ? guest_path : restore_path, .disk_name = disk_path,
         };
         if (dashboard_start(&dc) != 0) { fprintf(stderr, "error: cannot start the dashboard\n"); return 1; }
     }
+    if (restore_path) {
+        vmm_note("Restored %s (%.0f KiB, %llu pages, %.1f ms) - the guest continues where it stopped",
+                 restore_path, (double)restored.file_bytes / 1024.0,
+                 (unsigned long long)restored.nonzero_pages, restored.ms);
+        if (restored.trigger == 2) serial_push_input(0x0c);   // Ctrl-L: ask the shell to redraw its prompt
+    }
     for (;;) {
+        if (g_snapshot_requested) {
+            uint32_t trigger = (uint32_t)g_snapshot_requested;
+            g_snapshot_requested = 0;
+            take_snapshot(vcpu, run, mem, mem_size, snapshot_path, trigger);
+        }
         if (g_quit_requested) {
             dashboard_stop();
             printf("[vmm] quit requested\n");

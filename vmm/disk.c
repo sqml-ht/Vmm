@@ -72,3 +72,14 @@ int disk_pio(uint16_t port, int is_write, uint32_t *val, uint8_t *mem, uint64_t 
     }
     return 1;
 }
+
+// ---- snapshot support: the device registers live here ----
+void disk_get_state(uint32_t out[4]) {
+    out[0] = reg_sector; out[1] = reg_addr; out[2] = reg_status; out[3] = (uint32_t)sectors;
+}
+
+// Returns 1 if the disk looks the same as when the snapshot was taken.
+int disk_set_state(const uint32_t in[4]) {
+    reg_sector = in[0]; reg_addr = in[1]; reg_status = in[2];
+    return in[3] == (uint32_t)sectors;
+}

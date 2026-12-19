@@ -64,22 +64,28 @@ void serial_init(void) {
     signal(SIGHUP, on_signal);
 }
 
-// Try to get one byte from the host. Waits up to timeout_ms.
+// Take one byte from the keyboard queue (dashboard keys, or bytes injected by
+// the VMM itself). Optionally waits up to timeout_ms. Returns 1 if a byte was taken.
+static int queue_take(int timeout_ms) {
+    pthread_mutex_lock(&q_mu);
+    if (q_head == q_tail && timeout_ms > 0) {
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += (long)timeout_ms * 1000000L;
+        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+        pthread_cond_timedwait(&q_cv, &q_mu, &ts);
+    }
+    int got = 0;
+    if (q_head != q_tail) { rx_byte = q[q_head++ % sizeof q]; rx_valid = 1; got = 1; }
+    pthread_mutex_unlock(&q_mu);
+    return got;
+}
+
+// Try to get one byte for the guest. Waits up to timeout_ms.
 static void rx_fill(int timeout_ms) {
     if (rx_valid) return;
-    if (dash_mode) {
-        pthread_mutex_lock(&q_mu);
-        if (q_head == q_tail && timeout_ms > 0) {
-            struct timespec ts;
-            clock_gettime(CLOCK_REALTIME, &ts);
-            ts.tv_nsec += (long)timeout_ms * 1000000L;
-            if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-            pthread_cond_timedwait(&q_cv, &q_mu, &ts);
-        }
-        if (q_head != q_tail) { rx_byte = q[q_head++ % sizeof q]; rx_valid = 1; }
-        pthread_mutex_unlock(&q_mu);
-        return;
-    }
+    if (dash_mode) { queue_take(timeout_ms); return; }
+    if (queue_take(0)) return;               // bytes injected by the VMM come first
     if (eof_sent) { if (timeout_ms) usleep(timeout_ms * 1000); return; }
     struct pollfd p = { .fd = STDIN_FILENO, .events = POLLIN };
     if (poll(&p, 1, timeout_ms) <= 0) return;

@@ -7,7 +7,8 @@ cd "$(dirname "$0")/.."
 
 IMG="$(mktemp /tmp/vmm-test-XXXXXX.img)"
 JSON="$(mktemp /tmp/vmm-stats-XXXXXX.json)"
-trap 'rm -f "$IMG" "$JSON"' EXIT
+SNAP="$(mktemp /tmp/vmm-snap-XXXXXX.vmsnap)"
+trap 'rm -f "$IMG" "$JSON" "$SNAP" "$SNAP.junk"' EXIT
 dd if=/dev/zero of="$IMG" bs=512 count=64 status=none
 
 PASS=0; FAIL=0
@@ -38,6 +39,10 @@ check "missing disk image"      "cannot open disk image" "$OUT"
 OUT=$(./build/vmm --dashboard build/guest.bin </dev/null 2>&1)
 check "--dashboard needs a TTY"  "needs an interactive terminal" "$OUT"
 
+echo "garbage, not a snapshot" > "$SNAP.junk"
+OUT=$(./build/vmm --restore "$SNAP.junk" 2>&1);          check "bad snapshot rejected"  "not a valid snapshot" "$OUT"
+OUT=$(./build/vmm --restore /nonexistent.vmsnap 2>&1);   check "missing snapshot"       "cannot open snapshot" "$OUT"
+
 echo "== guest shell =="
 OUT=$(vm 'echo hello world\nhalt\n')
 check "boots and echoes"        "hello world" "$OUT"
@@ -64,6 +69,18 @@ check "16 MiB limits memtest"   "pages must be 1..3072" "$OUT"
 OUT=$(vm 'info\nmemtest 5000\nhalt\n' --mem 32)
 check "--mem 32 reaches guest"  "RAM        : 32 MiB" "$OUT"
 check "--mem 32 allows more"    "5000 pages verified, 0 errors" "$OUT"
+
+echo "== snapshot and restore =="
+rm -f "$SNAP"
+OUT=$(vm 'echo before\nsnapshot\nhalt\n' --snapshot "$SNAP")
+check "guest requests snapshot" "snapshot saved" "$OUT"
+check "VMM reports it"          "Snapshot saved" "$OUT"
+[ -s "$SNAP" ] && { echo "  [PASS] snapshot file written"; PASS=$((PASS+1)); } || { echo "  [FAIL] snapshot file written"; FAIL=$((FAIL+1)); }
+OUT=$(printf 'info\nhalt\n' | timeout 30 ./build/vmm --disk "$IMG" --no-stats --restore "$SNAP" 2>&1)
+check "restore resumes the guest"  "RESTORED from a snapshot" "$OUT"
+check "guest state survived"       "commands run: 3" "$OUT"
+check "restore finishes cleanly"   "guest halted cleanly" "$OUT"
+OUT=$(./build/vmm --mem 32 --restore "$SNAP" 2>&1);      check "--mem must match snapshot" "conflicts with the snapshot" "$OUT"
 
 echo "== statistics =="
 vm 'disk write 7 x\ndisk read 7\ndisk read 7\nhalt\n' >/dev/null

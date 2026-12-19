@@ -1,4 +1,4 @@
-// The guest's mini shell: help, echo, info, disk, memtest, memwalk, halt.
+// The guest's mini shell: help, echo, info, disk, memtest, memwalk, snapshot, halt.
 #include "guest.h"
 
 #define PAGE_SIZE 4096
@@ -8,6 +8,7 @@
 static uint64_t ram_bytes(void) { return (uint64_t)inl(PLAT_MEM_MIB) << 20; }
 
 static uint8_t sector_buf[SECTOR_SIZE] __attribute__((aligned(16)));
+static uint32_t cmd_count;      // commands run so far: proof that state survives a restore
 
 // ---- tokenizer: splits off the next space-separated word, in place ----
 static char *next_token(char **p) {
@@ -112,10 +113,21 @@ static void cmd_memwalk(char *args) {
     print("memwalk: done\n");
 }
 
+// ---- snapshot: ask the VMM to save the whole VM, then see what happened ----
+static void cmd_snapshot(void) {
+    print("asking the VMM for a snapshot...\n");
+    outl(PLAT_SNAP_CTRL, 1);                    // the VMM pauses us here and saves everything
+    uint32_t st = inl(PLAT_SNAP_STATUS);        // we only get here again after saving ...
+    if (st == 1)      print("snapshot saved. Kill the VMM, then resume with --restore.\n");
+    else if (st == 2) print(">>> RESTORED from a snapshot: continuing right where we left off!\n");
+    else              print("snapshot failed (see the VMM's message)\n");
+}
+
 static void cmd_info(void) {
     print("RAM        : %u MiB\n", inl(PLAT_MEM_MIB));
     print("disk       : %u sectors\n", inl(DISK_CAPACITY));
     print("VM exits   : %u so far (each one = the guest asking the host for help)\n", inl(PLAT_EXITS));
+    print("commands run: %u\n", cmd_count);
 }
 
 static void cmd_help(void) {
@@ -128,6 +140,7 @@ static void cmd_help(void) {
           "  disk read <sector>           read a sector back\n"
           "  memtest [pages]              write+verify guest RAM (default 256 pages)\n"
           "  memwalk [pages]              touch pages slowly (for the dashboard heatmap)\n"
+          "  snapshot                     save the whole VM (resume later with --restore)\n"
           "  halt                         stop the VM\n");
 }
 
@@ -136,12 +149,12 @@ void guest_main(void) {
     print("\nminivm guest shell (64-bit). Type 'help'.\n");
 
     for (;;) {
-        print("minivm> ");
-        if (readline(line, sizeof line) < 0) { print("\n"); break; }   // Ctrl-D
+        if (readline("minivm> ", line, sizeof line) < 0) { print("\n"); break; }   // Ctrl-D
 
         char *p = line;
         char *cmd = next_token(&p);
         if (!cmd) continue;
+        cmd_count++;
 
         if      (!strcmp(cmd, "help"))    cmd_help();
         else if (!strcmp(cmd, "echo"))    print("%s\n", skip_spaces(p));
@@ -149,6 +162,7 @@ void guest_main(void) {
         else if (!strcmp(cmd, "disk"))    cmd_disk(p);
         else if (!strcmp(cmd, "memtest")) cmd_memtest(p);
         else if (!strcmp(cmd, "memwalk")) cmd_memwalk(p);
+        else if (!strcmp(cmd, "snapshot")) cmd_snapshot();
         else if (!strcmp(cmd, "halt") || !strcmp(cmd, "exit")) break;
         else print("unknown command '%s' (try 'help')\n", cmd);
     }

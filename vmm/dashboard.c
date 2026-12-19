@@ -74,6 +74,17 @@ static pthread_cond_t key_cv = PTHREAD_COND_INITIALIZER;
 static int waiting_key, key_acked;
 static char banner[96];
 
+static pthread_mutex_t note_mu = PTHREAD_MUTEX_INITIALIZER;
+static char note[200];
+static uint64_t note_until;
+
+void dashboard_notify(const char *msg) {
+    pthread_mutex_lock(&note_mu);
+    snprintf(note, sizeof note, "%s", msg);
+    note_until = now_ns() + 6000000000ull;
+    pthread_mutex_unlock(&note_mu);
+}
+
 // ---------------------------------------------------------------- sampling
 static void tick(uint64_t now) {
     // exits per second
@@ -364,8 +375,12 @@ static void draw(void) {
     mvprintw(0, 1, "minivm - KVM virtual machine monitor | guest: %s | disk: %s",
              cfg.guest_name ? cfg.guest_name : "?", cfg.disk_name ? cfg.disk_name : "none");
     mvhline(LINES - 1, 0, ' ', COLS);
+    pthread_mutex_lock(&note_mu);
+    int note_live = now_ns() < note_until;
     if (waiting_key) mvprintw(LINES - 1, 1, "%s", banner);
-    else mvprintw(LINES - 1, 1, "Ctrl-] quit VM | keystrokes go to the guest shell | try: help | memwalk 2000 | disk write 1 hi");
+    else if (note_live) mvprintw(LINES - 1, 1, "* %s", note);
+    else mvprintw(LINES - 1, 1, "Ctrl-] quit | F2 snapshot | keys go to the guest | try: help, memwalk 2000, snapshot");
+    pthread_mutex_unlock(&note_mu);
     attroff(A_REVERSE);
     wnoutrefresh(stdscr);
 
@@ -387,6 +402,7 @@ static void request_quit(void) {
 static void handle_key(int ch) {
     if (ch == KEY_RESIZE) { layout(); return; }
     if (ch == QUIT_KEY) { request_quit(); return; }
+    if (ch == KEY_F(2)) { pthread_kill(main_thread, SIGUSR2); return; }   // snapshot request
 
     pthread_mutex_lock(&key_mu);
     if (waiting_key) {                          // "guest halted, press a key"

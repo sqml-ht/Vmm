@@ -18,6 +18,8 @@
 #define SECTOR_SIZE     512
 #define PLAT_MEM_MIB    0x620           // RAM size in MiB (read)
 #define PLAT_EXITS      0x624           // VM exits so far (read)
+#define PLAT_SNAP_CTRL   0x630          // write 1: take a snapshot now
+#define PLAT_SNAP_STATUS 0x634          // read: 1 saved, 2 just restored, 3 failed
 
 static inline void outb(uint16_t p, uint8_t v)  { __asm__ volatile("outb %0, %1" : : "a"(v), "Nd"(p)); }
 static inline uint8_t inb(uint16_t p)           { uint8_t v; __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(p)); return v; }
@@ -29,7 +31,7 @@ void putc_serial(char c);
 void puts_serial(const char *s);
 int  getc_serial(void);                 // blocks until a key arrives
 void print(const char *fmt, ...);       // %s %c %d %u %x, 'l' prefix = 64-bit
-int  readline(char *buf, int max);      // line editing; returns length, -1 on EOF
+int  readline(const char *prompt, char *buf, int max);  // prints prompt, edits a line; -1 on EOF
 int  parse_uint(const char *s, uint32_t *out);
 
 size_t strlen(const char *s);

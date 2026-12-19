@@ -80,6 +80,8 @@ const char *stats_port_name(unsigned p) {
     case 0x610: return "disk: capacity";
     case 0x620: return "platform: RAM size";
     case 0x624: return "platform: exit counter";
+    case 0x630: return "platform: snapshot control";
+    case 0x634: return "platform: snapshot status";
     }
     if (p >= 0x3f8 && p < 0x400) return "serial (other register)";
     return "unknown device";
