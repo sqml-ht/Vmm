@@ -68,6 +68,10 @@ The guest is a tiny 64-bit program (written in C, no OS, no libc). Its shell und
 | `disk write <n> <text>` | write text into sector *n* |
 | `disk read <n>` | read sector *n* back (data persists in `images/disk.img`) |
 | `memtest [pages]` | write and verify a pattern over guest RAM (fast) |
+| `ps` | list tasks: ID, name, state, times scheduled (RUNS), work done |
+| `spawn [name]` | start a background counter task |
+| `kill <id>` | stop a background task |
+| `sched demo [steps]` | three tasks take turns, one step each (round robin) |
 | `memwalk [pages]` | touch pages one by one, slowly, so the heatmap visibly sweeps |
 | `snapshot` | save the whole VM |
 | `halt` | stop the VM |
@@ -214,7 +218,7 @@ vmm/        the hypervisor (runs on the host)
   stats.c     counters, report, JSON
   dashboard.c ncurses dashboard (console, stats, heatmap)
   snapshot.c  snapshot / restore
-guest/      the program that runs inside the VM
+guest/      the program that runs inside the VM (shell, tiny libc, scheduler in sched.c)
   start.S     entry stub     linker.ld   memory layout
   lib.c       serial I/O, printf, line editor, string helpers
   shell.c     the mini shell
@@ -230,7 +234,21 @@ shell, disk persistence across VM restarts, the `--mem` option, snapshot and res
 (including state surviving a restore), and the statistics (via `--stats-json`).
 It needs a working `/dev/kvm`.
 
+## The guest scheduler
+
+`guest/sched.c` is a small **cooperative round-robin scheduler** inside the guest. Every task
+has its own 8 KiB stack and a saved stack pointer. `yield()` picks the next READY task after
+the current one and calls `ctx_switch`, a few lines of assembly that push the callee-saved
+registers, swap stacks and return into the other task. The shell is task 0 and yields while
+it waits for a key, so background tasks run whenever you are idle. Tasks keep their state in
+guest RAM, so they survive a snapshot and restore.
+
+It is *cooperative*: a task runs until it yields. Preemption would need timer interrupts.
+
 ## Limitations and future work
+
+- **Cooperative scheduling only.** Tasks switch when they call `yield()`. A timer interrupt
+  would allow preemption.
 
 - **One vCPU.** Multi-vCPU support needs one host thread per vCPU and locking in the devices.
 - **No interrupts or timer.** The guest polls devices (this is why most exits are serial

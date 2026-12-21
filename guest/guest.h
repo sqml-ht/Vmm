@@ -39,4 +39,15 @@ int    strcmp(const char *a, const char *b);
 void  *memset(void *d, int c, size_t n);
 void  *memcpy(void *d, const void *s, size_t n);
 
+// ---- sched.c: cooperative round-robin tasks ----
+#define MAX_TASKS 6
+void sched_init(void);
+void yield(void);                                        // give the CPU to the next ready task
+int  task_create(const char *name, void (*fn)(void *), void *arg);   // returns task id or -1
+int  task_kill(int id);
+int  task_alive(int id);
+int  task_current(void);
+void task_add_work(void);                                // count one unit of work for the running task
+void tasks_print(void);
+
 #endif

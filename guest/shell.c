@@ -1,4 +1,4 @@
-// The guest's mini shell: help, echo, info, disk, memtest, memwalk, snapshot, halt.
+// The guest's mini shell: help, echo, info, disk, memtest, memwalk, snapshot, ps, spawn, kill, sched, halt.
 #include "guest.h"
 
 #define PAGE_SIZE 4096
@@ -126,8 +126,66 @@ static void cmd_snapshot(void) {
 static void cmd_info(void) {
     print("RAM        : %u MiB\n", inl(PLAT_MEM_MIB));
     print("disk       : %u sectors\n", inl(DISK_CAPACITY));
-    print("VM exits   : %u so far (each one = the guest asking the host for help)\n", inl(PLAT_EXITS));
+    print("VM exits   : %u so far\n", inl(PLAT_EXITS));
     print("commands run: %u\n", cmd_count);
+}
+
+// ---- scheduler commands: ps, spawn, kill, sched demo ----
+static void counter_task(void *arg) {           // runs forever, counts one unit per turn
+    (void)arg;
+    for (;;) { task_add_work(); yield(); }
+}
+
+struct demo_arg { char label; uint32_t steps; };
+static struct demo_arg demo_args[3];
+
+static void demo_task(void *arg) {
+    struct demo_arg *a = arg;
+    for (uint32_t i = 1; i <= a->steps; i++) {
+        print("  task %c: step %u of %u\n", a->label, i, a->steps);
+        task_add_work();
+        yield();
+    }
+}
+
+static void cmd_spawn(char *args) {
+    char *name = next_token(&args);
+    int id = task_create(name ? name : "counter", counter_task, NULL);
+    if (id < 0) print("no free task slot (max %d tasks, see 'ps' and 'kill')\n", MAX_TASKS - 1);
+    else print("spawned task %d (a background counter; watch its RUNS in 'ps')\n", id);
+}
+
+static void cmd_kill(char *args) {
+    char *t = next_token(&args);
+    uint32_t id;
+    if (!t || !parse_uint(t, &id)) { print("usage: kill <task id>\n"); return; }
+    if (task_kill((int)id) < 0) print("cannot kill task %u (must be a ready background task)\n", id);
+    else print("killed task %u\n", id);
+}
+
+static void cmd_sched(char *args) {
+    char *sub = next_token(&args);
+    if (!sub || strcmp(sub, "demo")) { print("usage: sched demo [steps]\n"); return; }
+    uint32_t steps = 3;
+    char *t = next_token(&args);
+    if (t && (!parse_uint(t, &steps) || steps == 0 || steps > 20)) { print("steps must be 1..20\n"); return; }
+
+    print("round robin: three tasks take turns, each runs one step and yields\n");
+    int ids[3] = { -1, -1, -1 };
+    for (int i = 0; i < 3; i++) {
+        demo_args[i].label = (char)('A' + i);
+        demo_args[i].steps = steps;
+        char name[7] = { 'd', 'e', 'm', 'o', '-', (char)('A' + i), 0 };
+        ids[i] = task_create(name, demo_task, &demo_args[i]);
+        if (ids[i] < 0) { print("not enough free task slots; 'kill' some tasks first\n"); break; }
+    }
+    for (;;) {                                  // the shell is task 0: yield until the demo tasks are done
+        int alive = 0;
+        for (int i = 0; i < 3; i++) if (ids[i] >= 0 && task_alive(ids[i])) alive = 1;
+        if (!alive) break;
+        yield();
+    }
+    print("demo finished. 'ps' shows how often each task got the CPU.\n");
 }
 
 static void cmd_help(void) {
@@ -141,11 +199,16 @@ static void cmd_help(void) {
           "  memtest [pages]              write+verify guest RAM (default 256 pages)\n"
           "  memwalk [pages]              touch pages slowly (for the dashboard heatmap)\n"
           "  snapshot                     save the whole VM (resume later with --restore)\n"
+          "  ps                           list tasks (ID, state, times scheduled, work done)\n"
+          "  spawn [name]                 start a background counter task\n"
+          "  kill <id>                    stop a background task\n"
+          "  sched demo [steps]           show round-robin scheduling of 3 tasks\n"
           "  halt                         stop the VM\n");
 }
 
 void guest_main(void) {
     char line[160];
+    sched_init();
     print("\nminivm guest shell (64-bit). Type 'help'.\n");
 
     for (;;) {
@@ -163,6 +226,10 @@ void guest_main(void) {
         else if (!strcmp(cmd, "memtest")) cmd_memtest(p);
         else if (!strcmp(cmd, "memwalk")) cmd_memwalk(p);
         else if (!strcmp(cmd, "snapshot")) cmd_snapshot();
+        else if (!strcmp(cmd, "ps"))      tasks_print();
+        else if (!strcmp(cmd, "spawn"))   cmd_spawn(p);
+        else if (!strcmp(cmd, "kill"))    cmd_kill(p);
+        else if (!strcmp(cmd, "sched"))   cmd_sched(p);
         else if (!strcmp(cmd, "halt") || !strcmp(cmd, "exit")) break;
         else print("unknown command '%s' (try 'help')\n", cmd);
     }

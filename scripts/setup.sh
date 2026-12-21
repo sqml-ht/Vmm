@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Checks this machine and installs everything the project needs. Safe to re-run.
-#   SKIP_INSTALL=1 ./scripts/setup.sh     only run the checks
+
 set -u
 cd "$(dirname "$0")/.."
 

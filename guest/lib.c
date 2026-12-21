@@ -9,7 +9,7 @@ void putc_serial(char c) {
 void puts_serial(const char *s) { while (*s) putc_serial(*s++); }
 
 int getc_serial(void) {
-    while (!(inb(SERIAL_LSR) & 0x01)) ;      // wait: data ready
+    while (!(inb(SERIAL_LSR) & 0x01)) yield();   // wait for a key; let other tasks run meanwhile
     return inb(SERIAL_DATA);
 }
 

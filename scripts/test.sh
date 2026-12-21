@@ -64,6 +64,12 @@ OUT=$(vm 'memtest 512\nhalt\n')
 check "memtest passes"          "512 pages verified, 0 errors" "$OUT"
 OUT=$(vm 'memwalk 50\nhalt\n')
 check "memwalk runs"            "memwalk: done" "$OUT"
+OUT=$(vm 'sched demo 2\nps\nhalt\n')
+check "scheduler: round robin"    "task A: step 1 of 2" "$OUT"
+check "scheduler: tasks finish"   "demo finished" "$OUT"
+OUT=$(vm 'spawn worker\nps\nkill 1\nps\nhalt\n')
+check "scheduler: spawn"          "spawned task 1" "$OUT"
+check "scheduler: kill"           "killed task 1" "$OUT"
 OUT=$(vm 'memtest 5000\nhalt\n')
 check "16 MiB limits memtest"   "pages must be 1..3072" "$OUT"
 OUT=$(vm 'info\nmemtest 5000\nhalt\n' --mem 32)
